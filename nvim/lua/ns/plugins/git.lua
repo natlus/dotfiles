@@ -13,6 +13,12 @@ return {
 				untracked = { text = "┆" },
 			},
 			signs_staged_enable = false,
+			current_line_blame = true,
+			current_line_blame_opts = {
+				delay = 0,
+			},
+			current_line_blame_formatter_nc = "",
+			current_line_blame_formatter = "     <author>, <author_time:%R>",
 		},
 		config = function(_, opts)
 			require("gitsigns").setup(opts)
