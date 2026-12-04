@@ -18,6 +18,7 @@ return {
 				orange = "#ffaa88",
 				red = "#d70000",
 				select = "#333333",
+				visual = "#454c55",
 				accent = "#ffffff",
 			}
 			local hl = {}
@@ -112,6 +113,8 @@ return {
 					TroubleNormalNC = { fg = c.text },
 
 					-- bright #cccccc blocks toned down (search keeps its strong highlight)
+					Visual = { fg = "none", bg = c.visual, overwrite = true },
+					MatchParen = { fg = c.bright, bg = c.visual, bold = true, overwrite = true },
 					LspReferenceText = { fg = "none", bg = c.select, overwrite = true },
 					LspReferenceRead = { fg = "none", bg = c.select, overwrite = true },
 					LspReferenceWrite = { fg = "none", bg = c.select, underline = true, overwrite = true },
