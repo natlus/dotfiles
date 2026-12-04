@@ -6,7 +6,7 @@ description: >-
   use to find code (use locate) or to explain how code works (use trace). Expensive;
   call once per meaningful change, not per edit.
 mode: subagent
-model: github-copilot/claude-opus-5.5#max
+model: github-copilot/claude-opus-5.5#high
 permissions:
   - { action: "*", resource: "*", effect: deny }
   - { action: read, resource: "*", effect: allow }

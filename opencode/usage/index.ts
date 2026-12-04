@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process"
 import { Plugin } from "@opencode/plugin"
-import { UsageRpc, type Quota, type Usage } from "./rpc.ts"
+import { readFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { UsageRpc, type ClaudeUsage, type Quota, type Usage } from "./rpc.ts"
 
 type Snapshot = {
   unlimited?: boolean
@@ -37,6 +40,34 @@ function apiBase(credential: unknown) {
   const host = raw.replace(/^https?:\/\//, "").replace(/\/.*$/, "")
   return `https://api.${host}`
 }
+
+function claudeCodeCredentials(): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const parse = (raw?: string) => {
+      try {
+        const token = JSON.parse(raw ?? "")?.claudeAiOauth?.accessToken
+        return typeof token === "string" && token ? token : undefined
+      } catch {
+        return undefined
+      }
+    }
+    execFile(
+      "security",
+      ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+      { timeout: 5_000 },
+      async (error, stdout) => {
+        const fromKeychain = error ? undefined : parse(stdout.trim())
+        if (fromKeychain) return resolve(fromKeychain)
+        const file = await readFile(join(homedir(), ".claude", ".credentials.json"), "utf8").catch(() => undefined)
+        resolve(parse(file))
+      },
+    )
+  })
+}
+
+type ClaudeWindowBody = { utilization?: number | null; resets_at?: string | null } | null
+
+const CLAUDE_WINDOWS = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] as const
 
 export default Plugin.define({
   id: "jessul01.usage",
@@ -102,6 +133,71 @@ export default Plugin.define({
           return usage
         }
         return context.error("failed", "Copilot usage request failed", { reason: errors.join("; ") })
+      },
+      claude: async (_input, context) => {
+        const list: Array<{ source: string; token: string }> = []
+        const connection = await ctx.integration.connection.active("anthropic").catch(() => undefined)
+        const credential = connection ? await ctx.integration.connection.resolve(connection).catch(() => undefined) : undefined
+        const access = (credential as Record<string, unknown> | undefined)?.access
+        if (typeof access === "string" && access) list.push({ source: "OpenCode Anthropic login", token: access })
+        if (process.env.CLAUDE_CODE_OAUTH_TOKEN)
+          list.push({ source: "CLAUDE_CODE_OAUTH_TOKEN", token: process.env.CLAUDE_CODE_OAUTH_TOKEN })
+        const claudeCode = await claudeCodeCredentials()
+        if (claudeCode) list.push({ source: "Claude Code login", token: claudeCode })
+        if (list.length === 0)
+          return context.error("failed", "No Claude token", { reason: "No Claude OAuth token found" })
+        const errors: string[] = []
+        for (const candidate of list) {
+          const response = await fetch("https://api.anthropic.com/api/oauth/usage", {
+            signal: context.signal,
+            headers: {
+              Authorization: `Bearer ${candidate.token}`,
+              Accept: "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "User-Agent": "opencode-usage",
+            },
+          }).catch((error: unknown) => error as Error)
+          if (response instanceof Error) {
+            errors.push(`${candidate.source}: ${response.message}`)
+            continue
+          }
+          if (!response.ok) {
+            errors.push(`${candidate.source}: HTTP ${response.status}`)
+            continue
+          }
+          const body = (await response.json()) as Record<string, ClaudeWindowBody> & {
+            extra_usage?: {
+              is_enabled?: boolean
+              monthly_limit?: number | null
+              used_credits?: number | null
+              utilization?: number | null
+              currency?: string
+              decimal_places?: number
+            } | null
+          }
+          const windows = CLAUDE_WINDOWS.flatMap((id) => {
+            const window = body[id] as ClaudeWindowBody
+            if (!window || typeof window.utilization !== "number") return []
+            return [{ id, utilization: window.utilization, resetsAt: window.resets_at ?? undefined }]
+          })
+          const extra = body.extra_usage
+          const scale = 10 ** (extra?.decimal_places ?? 2)
+          const usage: ClaudeUsage = {
+            source: candidate.source,
+            windows,
+            extra:
+              extra?.is_enabled && typeof extra.monthly_limit === "number"
+                ? {
+                    used: (extra.used_credits ?? 0) / scale,
+                    limit: extra.monthly_limit / scale,
+                    currency: extra.currency ?? "USD",
+                    utilization: extra.utilization ?? 0,
+                  }
+                : undefined,
+          }
+          return usage
+        }
+        return context.error("failed", "Claude usage request failed", { reason: errors.join("; ") })
       },
     })
   },

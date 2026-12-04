@@ -15,10 +15,12 @@
 --
 -- Without a name, the palette asks for one. Without a mode, the palette asks
 -- where to open the worktree; cancelling either question creates nothing.
+-- These prompts are for interactive use only: agent calls (resume/attach)
+-- must pass name and mode, having asked the user in their own UI.
 -- With a task, the agent in the worktree starts with it as its first prompt.
--- With resume (the calling claude or opencode conversation ID), that agent is
--- stopped and its conversation continues in the worktree instead, unless the
--- worktree isn't opened.
+-- With resume (the calling claude or opencode conversation ID), a fork of that
+-- conversation continues in the worktree instead, unless the worktree isn't
+-- opened. The calling agent keeps running.
 
 local P = require("projects")
 
@@ -31,13 +33,13 @@ local SETUP_COMMAND = "~/.config/rex/worktree-setup.sh"
 local AGENT_TASK_FLAGS = { claude = "", codex = "", opencode = "--prompt " }
 -- Builds of an agent that run under another process name.
 local AGENT_ALIASES = { ["opencode-native"] = "opencode" }
--- How each agent CLI resumes a conversation by ID. OpenCode sessions also
--- remember their directory, so they're moved to the worktree first.
+-- How each agent CLI resumes a conversation by ID (a fork of it, see
+-- resume_launch).
 local AGENT_RESUME_FLAGS = { claude = "--resume ", opencode = "--session " }
 -- The agent command is typed into the new pane, and the terminal driver
--- drops typed input past about 1 KiB per line (MAX_CANON on macOS). Longer
--- tasks are written to this file in the worktree, kept out of git through
--- info/exclude, and the agent is told to read it.
+-- drops typed input past about 1 KiB per line (MAX_CANON on macOS); see
+-- input_line. Longer tasks are written to this file in the worktree, kept out
+-- of git through info/exclude, and the agent is told to read it.
 local MAX_INLINE_TASK = 500
 local TASK_FILE = ".rex-task.md"
 
@@ -69,6 +71,37 @@ local function must(value, err)
 		error(err, 0)
 	end
 	return value
+end
+
+-- Below MAX_CANON (1024 on macOS, newline included), with some margin.
+local MAX_INPUT_LINE = 900
+
+-- The line typed into a new pane to run steps. A line the terminal driver
+-- would cut short (see MAX_INLINE_TASK) is written to a script that the pane's
+-- shell sources instead, so variables like $rex_fork still work. The script
+-- removes itself first.
+local function input_line(steps)
+	local line = table.concat(steps, " && ")
+	if #line <= MAX_INPUT_LINE then
+		return line .. "\n"
+	end
+	local path, code = run('mktemp "${TMPDIR:-/tmp}/rex-launch.XXXXXX"')
+	if code ~= 0 then
+		error("Could not create the launch script: " .. path, 0)
+	end
+	local r, err = rex.exec({
+		"sh",
+		"-c",
+		'printf "rm -f %s\\n%s\\n" "$1" "$2" > "$3"',
+		"sh",
+		quote(path),
+		line,
+		path,
+	})
+	if r == nil or r.code ~= 0 then
+		error("Could not write the launch script: " .. (r and ((r.stdout or "") .. (r.stderr or "")) or tostring(err)), 0)
+	end
+	return ". " .. quote(path) .. "\n"
 end
 
 -- session_id is needed for a block outside the session the action runs in.
@@ -209,40 +242,20 @@ local function ask_name()
 	return name ~= "" and name or nil
 end
 
--- Asks where to open the worktree. Each option says what will run there.
--- Returns nil when the person cancelled.
+-- Asks where to open the worktree, for the palette/keybinding. Agents ask the
+-- user in their own UI and pass mode. Returns nil when the person cancelled.
 local function ask_mode(src, name)
-	local runs
-	if src.attach then
-		runs = "shows this claude conversation"
-	elseif src.resume then
-		runs = "continues this " .. (agent_of(src.process) or "agent") .. " conversation"
-	else
-		local agent = find_agent(src.process, view_of(src.session_id))
-		runs = agent and ("starts " .. agent) or "a shell"
-	end
-	local items = {}
-	-- A background agent with no pane showing it has no tab to open in.
-	if src.session_id then
-		table.insert(items, { id = "float", title = "Floating pane", subtitle = "Over this tab, " .. runs, icon = "terminal" })
-		table.insert(items, { id = "tab", title = "New tab", subtitle = "In this session, " .. runs, icon = "plus" })
-	end
-	table.insert(items, {
-		id = "session",
-		title = "New session",
-		subtitle = src.block_id and "A copy of this session's tabs and programs" or ("One tab that " .. runs),
-		icon = "code",
+	local agent = find_agent(src.process, view_of(src.session_id))
+	local runs = agent and ("starts " .. agent) or "a shell"
+	return P.pick({
+		title = "Open " .. name .. " in",
+		items = {
+			{ id = "float", title = "Floating pane", subtitle = "Over this tab, " .. runs, icon = "terminal" },
+			{ id = "tab", title = "New tab", subtitle = "In this session, " .. runs, icon = "plus" },
+			{ id = "session", title = "New session", subtitle = "A copy of this session's tabs and programs", icon = "code" },
+			{ id = "none", title = "Don't open", subtitle = "Only create the worktree and branch", icon = "branch" },
+		},
 	})
-	local stays
-	if src.attach then
-		stays = "Only create the worktree, the agent moves into it here"
-	elseif src.resume then
-		stays = "Only create the worktree, this conversation moves into it here"
-	else
-		stays = "Only create the worktree and branch"
-	end
-	table.insert(items, { id = "none", title = "Don't open", subtitle = stays, icon = "branch" })
-	return P.pick({ title = "Open " .. name .. " in", items = items })
 end
 
 -- Creates the worktree and branch, copies env files, and writes a long task
@@ -327,25 +340,37 @@ local function window_of(view, block_id)
 	return nil
 end
 
--- Stops the agent that asked for the worktree and resumes its conversation in
--- the worktree, so the context carries over. Returns the steps to run before
--- the setup command and the command that starts the agent. The old agent is
--- stopped from the new pane, after this action has returned its result.
+-- Forks the conversation of the agent that asked for the worktree and resumes
+-- the fork in the worktree, so the context carries over while the original
+-- agent keeps running where it was. Returns the steps to run before the setup
+-- command and the command that starts the agent. Claude Code forks on resume
+-- (--fork-session); OpenCode sessions are forked through its API, and the
+-- fork is moved to the worktree since sessions remember their directory.
 local function resume_launch(wt, cwd)
 	local agent, command = agent_of(wt.source_process)
-	local pid = must(wt.source_process.pid, "Could not find the agent's process to stop")
-	local pre = { "{ kill " .. pid .. " 2>/dev/null; while kill -0 " .. pid .. " 2>/dev/null; do sleep 0.2; done; }" }
+	local pre, id = {}, quote(wt.resume)
 	if agent == "opencode" then
 		local body = '{"directory":"' .. cwd:gsub('[\\"]', "\\%0") .. '"}'
-		table.insert(pre, command .. " api session.move --param sessionID=" .. quote(wt.resume) .. " -d " .. quote(body) .. " >/dev/null")
+		table.insert(
+			pre,
+			"rex_fork=$("
+				.. command
+				.. " api session.fork --param sessionID="
+				.. id
+				.. " -d '{}' | jq -r '.data.id // empty') && [ -n \"$rex_fork\" ]"
+		)
+		table.insert(pre, command .. ' api session.move --param sessionID="$rex_fork" -d ' .. quote(body) .. " >/dev/null")
+		id = '"$rex_fork"'
+	elseif agent == "claude" then
+		id = id .. " --fork-session"
 	end
-	local note = "You were moved into the git worktree "
+	local note = "This is a fork of your conversation, opened in the git worktree "
 		.. cwd
 		.. " (branch "
 		.. wt.name
-		.. ") in a new Rex pane, and your old process was stopped. worktree_mirror already succeeded: don't run it again. Work here from now on. "
+		.. ") in a new Rex pane. The original conversation keeps running separately in its old pane; leave it be. worktree_mirror already succeeded: don't run it again. Work here from now on. "
 		.. (wt.task and ("Next: " .. wt.task) or "Continue where you left off.")
-	return pre, command .. " " .. AGENT_RESUME_FLAGS[agent] .. quote(wt.resume) .. " " .. AGENT_TASK_FLAGS[agent] .. quote(note)
+	return pre, command .. " " .. AGENT_RESUME_FLAGS[agent] .. id .. " " .. AGENT_TASK_FLAGS[agent] .. quote(note)
 end
 
 -- The steps typed into a new pane in the worktree: setup, then the agent.
@@ -371,8 +396,8 @@ end
 -- float or tab: start one agent in the worktree, in a focused floating pane
 -- over the current tab or in a new tab. It's the agent that asked for the
 -- worktree, or the first agent running in this session when the request came
--- from somewhere else. With resume, it's the asking agent's own conversation,
--- moved over; with attach, a view of the background session.
+-- from somewhere else. With resume, it's a fork of the asking agent's own
+-- conversation; with attach, a view of the background session.
 local function open_pane(src, wt, mode)
 	local view = view_of(src.session_id)
 	local agent, command = find_agent(wt.source_process, view)
@@ -382,7 +407,7 @@ local function open_pane(src, wt, mode)
 	steps, agent = pane_steps(wt, cwd, in_repo, agent, command)
 	local options = { cwd = cwd }
 	if #steps > 0 then
-		options.initial_input = table.concat(steps, " && ") .. "\n"
+		options.initial_input = input_line(steps)
 	end
 	local layout = { block = { flavor = SHELL_FLAVOR, label = wt.name, options = options } }
 
@@ -472,7 +497,7 @@ local function open_session(src, wt)
 		end
 		local options = { cwd = cwd }
 		if #steps > 0 then
-			options.initial_input = table.concat(steps, " && ") .. "\n"
+			options.initial_input = input_line(steps)
 		end
 		return { flavor = block.flavor, options = options }
 	end
@@ -514,12 +539,12 @@ local function open_session(src, wt)
 		local steps = pane_steps(wt, cwd, in_repo)
 		local options = { cwd = cwd }
 		if #steps > 0 then
-			options.initial_input = table.concat(steps, " && ") .. "\n"
+			options.initial_input = input_line(steps)
 		end
 		windows = { { window_label = name, layout = { block = { flavor = SHELL_FLAVOR, options = options } } } }
 	end
 
-	local created = must(rex.call("session.create", { label = "\xee\x9c\xa5 " .. name, initial_windows = windows }))
+	local created = must(rex.call("session.create", { label = "\238\156\165 " .. name, initial_windows = windows }))
 	local session_id = created.session_id
 	-- Focus and zoom calls are only accepted for the attached session.
 	rex.call("session.attach", { session_id = session_id })
@@ -602,7 +627,13 @@ rex.action({
 		end
 		must(git(src.process.cwd, "rev-parse --show-toplevel"))
 
+		-- Agents (resume/attach) ask the user themselves and pass both answers;
+		-- the palette prompts are only for interactive use.
 		local name = args.name ~= "" and args.name or nil
+		local mode = args.mode ~= "" and args.mode or nil
+		if (resume or attach) and not (name and mode) then
+			error("name and mode are required with resume or attach", 0)
+		end
 		if name == nil then
 			name = ask_name()
 			if name == nil then
@@ -611,7 +642,6 @@ rex.action({
 		end
 		must(git(src.process.cwd, "check-ref-format --branch " .. quote(name)))
 
-		local mode = args.mode ~= "" and args.mode or nil
 		if mode == nil then
 			mode = ask_mode(src, name)
 			if mode == nil then
