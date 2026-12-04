@@ -15,10 +15,10 @@
   "animations": true,
   "autoupdate": true,
   "tabs": {
-    "layout": "vertical",
+    "layout": "horizontal",
     "scope": "cwd",
     "indicators": "numbers",
-    "mode": "auto"
+    "mode": "off"
   },
   "prompt": {
     "paste": "full"
