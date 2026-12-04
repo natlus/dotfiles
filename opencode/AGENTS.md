@@ -20,6 +20,6 @@ sessions.
   `EnterWorktree`, and not `git worktree add` by hand. The skill also creates
   the branch and continues a fork of your own conversation in that worktree,
   keeping its context, unless the user asks for a new agent. Ask the user
-  where it opens (floating pane, tab, new session, or not at all) with your
+  where it opens (new tab, new session, or not at all) with your
   own multiple-choice question tool, as the skill describes; don't choose for
   them.

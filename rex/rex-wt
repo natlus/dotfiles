@@ -5,7 +5,7 @@
 #   rex-wt MODE NAME [TASK]        fork this conversation (or continue in place)
 #   rex-wt --new MODE NAME TASK    hand TASK to a fresh agent in the worktree
 #
-# MODE is float, tab, session or none; the agent asks the user beforehand.
+# MODE is tab, session or none; the agent asks the user beforehand.
 # Prints worktree_mirror's JSON. If Rex can't
 # be used (no live pane, no Rex, or the action fails before creating
 # anything), it creates the worktree with plain git and prints
@@ -15,8 +15,8 @@ new=
 [ "$1" = --new ] && { new=1; shift; }
 mode=$1 name=$2 task=$3
 case $mode in
-float | tab | session | none) ;;
-*) echo "rex-wt: MODE must be float, tab, session or none" >&2; exit 2 ;;
+tab | session | none) ;;
+*) echo "rex-wt: MODE must be tab, session or none" >&2; exit 2 ;;
 esac
 [ -n "$name" ] || { echo "rex-wt: a branch name is required" >&2; exit 2; }
 here=$(dirname "$0")

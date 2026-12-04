@@ -46,6 +46,11 @@ rex.bind("ctrl+s>n", "open_project")
 
 require("open_worktree")
 
+require("toggle_float")
+rex.bind("cmd+e", "toggle_float", { name = "nvim", command = "nvim" })
+rex.bind("cmd+g", "toggle_float", { name = "lazygit", command = "lazygit" })
+rex.bind("cmd+s", "toggle_float", { name = "shell" })
+
 -- program resume after a server restart. opencode (opencode/rex-resume) and
 -- claude use the built-in rules; nvim (nvim/lua/ns/resume.lua) and lazygit
 -- (zsh/.zshrc) need these.

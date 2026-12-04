@@ -2,11 +2,9 @@
 -- pane's HEAD (or on the branch itself if it already exists locally), then
 -- ask where to open it:
 --
--- - float: a floating pane over the current tab that starts the same agent as
---   the calling pane in the worktree.
--- - tab: the same agent pane, in a new tab in this session.
--- - session: a new session that mirrors this session's tabs, splits and
---   running programs inside the worktree, and switch to it.
+-- - tab: a new tab in this session running the calling agent in the worktree.
+-- - session: a new session named after the branch, with 1 tab running the
+--   calling agent in the worktree, and switch to it.
 -- - none: only create the worktree and branch.
 --
 --   rex do worktree_mirror name=my-feature
@@ -250,9 +248,8 @@ local function ask_mode(src, name)
 	return P.pick({
 		title = "Open " .. name .. " in",
 		items = {
-			{ id = "float", title = "Floating pane", subtitle = "Over this tab, " .. runs, icon = "terminal" },
 			{ id = "tab", title = "New tab", subtitle = "In this session, " .. runs, icon = "plus" },
-			{ id = "session", title = "New session", subtitle = "A copy of this session's tabs and programs", icon = "code" },
+			{ id = "session", title = "New session", subtitle = "1 tab in a new session, " .. runs, icon = "code" },
 			{ id = "none", title = "Don't open", subtitle = "Only create the worktree and branch", icon = "branch" },
 		},
 	})
@@ -393,13 +390,9 @@ local function pane_steps(wt, cwd, in_repo, agent, command)
 	return steps, agent
 end
 
--- float or tab: start one agent in the worktree, in a focused floating pane
--- over the current tab or in a new tab. It's the agent that asked for the
--- worktree, or the first agent running in this session when the request came
--- from somewhere else. With resume, it's a fork of the asking agent's own
--- conversation; with attach, a view of the background session.
-local function open_pane(src, wt, mode)
-	local view = view_of(src.session_id)
+-- Builds the single agent block layout for a new tab or session in the worktree.
+local function agent_pane_layout(src, wt)
+	local view = src.session_id and view_of(src.session_id) or { windows = {} }
 	local agent, command = find_agent(wt.source_process, view)
 
 	local cwd, in_repo = wt.remap(wt.source_process.cwd)
@@ -410,10 +403,22 @@ local function open_pane(src, wt, mode)
 		options.initial_input = input_line(steps)
 	end
 	local layout = { block = { flavor = SHELL_FLAVOR, label = wt.name, options = options } }
+	return layout, agent
+end
 
-	local result = {
-		mode = mode,
+-- tab: start one agent in the worktree in a new tab in this session.
+local function open_tab(src, wt)
+	local layout, agent = agent_pane_layout(src, wt)
+	local created = must(rex.call("session.new_window", {
 		session_id = src.session_id,
+		window_label = wt.name,
+		layout = layout,
+	}))
+	return {
+		mode = "tab",
+		session_id = src.session_id,
+		window_id = created.window_id,
+		block_id = (created.block_ids or {})[1],
 		worktree = wt.worktree,
 		branch = wt.name,
 		existing_branch = wt.branch_exists,
@@ -421,168 +426,31 @@ local function open_pane(src, wt, mode)
 		resumed_agent = (wt.resume and agent) or nil,
 		attached = wt.attach and true or nil,
 	}
-	if mode == "tab" then
-		local created = must(rex.call("session.new_window", {
-			session_id = src.session_id,
-			window_label = wt.name,
-			layout = layout,
-		}))
-		result.window_id = created.window_id
-		result.block_id = (created.block_ids or {})[1]
-	else
-		local window = window_of(view, wt.source_block)
-		local created = must(rex.call("session.new_layer", {
-			session_id = src.session_id,
-			window_id = window and window.window_id or nil,
-			bounds = { 0.05, 0.05, 0.9, 0.9 },
-			focus = true,
-			layout = layout,
-		}))
-		result.layer_id = created.layer_id
-		result.block_id = (created.block_ids or {})[1]
-	end
-	return result
 end
 
--- A new session that mirrors this one inside the worktree. For a background
--- agent no pane shows, it's a session with one tab showing the agent.
+-- session: create a new session named after the branch with 1 tab running the
+-- agent in the worktree, and switch to it.
 local function open_session(src, wt)
-	local name = wt.name
-	local source_block = wt.source_block
-	local source_process = wt.source_process
-	local worktree = wt.worktree
-	local branch_exists = wt.branch_exists
-	local task = wt.task
-	local remap = wt.remap
-
-	-- The task goes to the copy of the agent that asked for the worktree, so a
-	-- Claude Code request continues in Claude Code and an OpenCode one in
-	-- OpenCode. Requests from elsewhere go to the first agent pane.
-	local task_agent
-	local source_is_agent = agent_of(source_process) ~= nil
-	local function with_task(block, fg, cmd)
-		local agent = agent_of(fg)
-		if not (task and cmd and agent) or task_agent then
-			return cmd
-		end
-		if source_is_agent and block.block_id ~= source_block then
-			return cmd
-		end
-		task_agent = agent
-		return cmd .. " " .. AGENT_TASK_FLAGS[agent] .. quote(task)
-	end
-
-	local function pane(block)
-		if block.creator_name ~= TERMINAL then
-			return { flavor = SHELL_FLAVOR, options = { cwd = worktree, initial_input = SETUP_COMMAND .. "\n" } }
-		end
-		local fg = process_of(block.block_id, src.session_id)
-		local cwd, in_repo = remap(fg.cwd)
-		local steps
-		if block.block_id == source_block and (wt.resume or wt.attach) then
-			if wt.attach then
-				cwd, in_repo = remap(source_process.cwd)
-			end
-			steps = pane_steps(wt, cwd, in_repo)
-			task_agent = (task and wt.resume) and agent_of(fg) or task_agent
-		else
-			local launch = with_task(block, fg, command_of(fg))
-			steps = {}
-			if in_repo then
-				table.insert(steps, SETUP_COMMAND)
-			end
-			if launch then
-				table.insert(steps, launch)
-			end
-		end
-		local options = { cwd = cwd }
-		if #steps > 0 then
-			options.initial_input = input_line(steps)
-		end
-		return { flavor = block.flavor, options = options }
-	end
-
-	local view = src.session_id and view_of(src.session_id) or { windows = {} }
-	local windows, old_ids = {}, {}
-	for _, w in ipairs(view.windows or {}) do
-		local blocks, order = {}, {}
-		local tiled
-		for _, layer in ipairs(w.layers or {}) do
-			if layer.kind == "tiled" then
-				tiled = layer
-			end
-		end
-		if tiled and tiled.layout then
-			for _, b in ipairs(tiled.blocks or {}) do
-				blocks[b.block_id] = b
-			end
-			local function copy(node)
-				if node.split then
-					local s = node.split
-					return {
-						split = { direction = s.direction, ratio = s.ratio, before = copy(s.before), after = copy(s.after) },
-					}
-				end
-				table.insert(order, node.block_id)
-				return { block = pane(blocks[node.block_id]) }
-			end
-			local entry = { layout = copy(tiled.layout) }
-			if w.label and not w.label:match("^Window %x+$") then
-				entry.window_label = w.label
-			end
-			table.insert(windows, entry)
-			table.insert(old_ids, { window = w, blocks = order })
-		end
-	end
-	if #windows == 0 then
-		local cwd, in_repo = remap(source_process.cwd)
-		local steps = pane_steps(wt, cwd, in_repo)
-		local options = { cwd = cwd }
-		if #steps > 0 then
-			options.initial_input = input_line(steps)
-		end
-		windows = { { window_label = name, layout = { block = { flavor = SHELL_FLAVOR, options = options } } } }
-	end
-
-	local created = must(rex.call("session.create", { label = "\238\156\165 " .. name, initial_windows = windows }))
+	local layout, agent = agent_pane_layout(src, wt)
+	local windows = { { window_label = wt.name, layout = layout } }
+	local created = must(rex.call("session.create", {
+		label = "\238\156\165 " .. wt.name,
+		initial_windows = windows,
+	}))
 	local session_id = created.session_id
-	-- Focus and zoom calls are only accepted for the attached session.
-	rex.call("session.attach", { session_id = session_id })
-
-	-- Carry over each tab's focused and zoomed pane, then the active tab.
-	local active_window
-	for i, info in ipairs(old_ids) do
-		local new_window = created.initial_windows[i]
-		local new_id = {}
-		for j, old in ipairs(info.blocks) do
-			new_id[old] = (new_window.block_ids or {})[j]
-		end
-		local w = info.window
-		if new_id[w.focused_block_id or ""] then
-			rex.call("session.focus_block", { session_id = session_id, block_id = new_id[w.focused_block_id] })
-		end
-		if new_id[w.zoomed_block_id or ""] then
-			rex.call("session.zoom_block", { session_id = session_id, block_id = new_id[w.zoomed_block_id], zoom = true })
-		end
-		if w.window_id == view.active_window_id then
-			active_window = new_window.window_id
-		end
-	end
-	if active_window then
-		rex.call("session.focus_window", { session_id = session_id, window_id = active_window })
-	end
-
 	local switched = pcall(rex.client.queue, "session.select", { session_id = session_id })
 
 	return {
 		mode = "session",
 		session_id = session_id,
-		worktree = worktree,
-		branch = name,
-		existing_branch = branch_exists,
+		window_id = created.initial_windows and created.initial_windows[1] and created.initial_windows[1].window_id or nil,
+		block_id = created.initial_windows and created.initial_windows[1] and (created.initial_windows[1].block_ids or {})[1] or nil,
+		worktree = wt.worktree,
+		branch = wt.name,
+		existing_branch = wt.branch_exists,
 		switched = switched,
-		task_agent = task_agent,
-		resumed_agent = wt.resume and agent_of(source_process) or nil,
+		task_agent = (wt.task and agent) or nil,
+		resumed_agent = (wt.resume and agent) or nil,
 		attached = wt.attach and true or nil,
 	}
 end
@@ -590,9 +458,9 @@ end
 rex.action({
 	name = "worktree_mirror",
 	title = "New worktree…",
-	description = "Create a git worktree on a new or existing branch, then choose where to open it: a floating agent pane, a new tab, a copy of this session, or nowhere. With resume, the calling agent's conversation moves into the worktree. A Claude Code background session passes attach and cwd instead, and the worktree opens showing it.",
+	description = "Create a git worktree on a new or existing branch, then choose where to open it: a new tab, a new session (1 tab with the agent), or nowhere. With resume, the calling agent's conversation moves into the worktree. A Claude Code background session passes attach and cwd instead, and the worktree opens showing it.",
 	category = "Sessions",
-	keywords = "git worktree branch clone duplicate mirror session tab float floating pane",
+	keywords = "git worktree branch session tab",
 	args = {
 		name = "string?",
 		task = "string?",
@@ -648,11 +516,11 @@ rex.action({
 				return { cancelled = true }
 			end
 		end
-		if mode ~= "float" and mode ~= "tab" and mode ~= "session" and mode ~= "none" then
-			error("mode must be float, tab, session or none, not " .. mode, 0)
+		if mode ~= "tab" and mode ~= "session" and mode ~= "none" then
+			error("mode must be tab, session or none, not " .. mode, 0)
 		end
-		if (mode == "float" or mode == "tab") and src.session_id == nil then
-			error("No Rex pane shows this agent, so there's no tab to open " .. mode .. " in", 0)
+		if mode == "tab" and src.session_id == nil then
+			error("No Rex pane shows this agent, so there's no session to open a tab in", 0)
 		end
 
 		-- A background agent continues on its own, so a task isn't passed on.
@@ -669,6 +537,6 @@ rex.action({
 		if mode == "session" then
 			return open_session(src, wt)
 		end
-		return open_pane(src, wt, mode)
+		return open_tab(src, wt)
 	end,
 })
