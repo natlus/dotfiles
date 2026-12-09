@@ -9,6 +9,9 @@
   "worktree": {
     "directory": ".claude/worktrees",
   },
+  "compaction": {
+    "keep": { "tokens": 30000 },
+  },
   "experimental": {
     "todo": true,
   },
