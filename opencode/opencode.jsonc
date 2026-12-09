@@ -15,6 +15,31 @@
   "experimental": {
     "todo": true,
   },
+  // Skills installed for Claude Code / Claude desktop that OpenCode can't use
+  // or rarely needs. Hidden here only; they still load in Claude.
+  "permissions": [
+    { "action": "skill", "resource": "agento11y*", "effect": "deny" },
+    { "action": "skill", "resource": "slo-*", "effect": "deny" },
+    { "action": "skill", "resource": "synth-*", "effect": "deny" },
+    { "action": "skill", "resource": "create-dashboard", "effect": "deny" },
+    { "action": "skill", "resource": "debug-with-grafana", "effect": "deny" },
+    { "action": "skill", "resource": "diagnose-entity-graph", "effect": "deny" },
+    { "action": "skill", "resource": "gcx-*", "effect": "deny" },
+    { "action": "skill", "resource": "generate-resource-stubs", "effect": "deny" },
+    { "action": "skill", "resource": "import-dashboards", "effect": "deny" },
+    { "action": "skill", "resource": "investigate-alert", "effect": "deny" },
+    { "action": "skill", "resource": "manage-dashboards", "effect": "deny" },
+    { "action": "skill", "resource": "oncall-triage", "effect": "deny" },
+    { "action": "skill", "resource": "scaffold-project", "effect": "deny" },
+    { "action": "skill", "resource": "setup-gcx", "effect": "deny" },
+    { "action": "skill", "resource": "computer-use", "effect": "deny" },
+    { "action": "skill", "resource": "built-in-browser", "effect": "deny" },
+    { "action": "skill", "resource": "chrome-browser", "effect": "deny" },
+    { "action": "skill", "resource": "docs", "effect": "deny" },
+    { "action": "skill", "resource": "google-workspace", "effect": "deny" },
+    { "action": "skill", "resource": "morning", "effect": "deny" },
+    { "action": "skill", "resource": "import-memory", "effect": "deny" },
+  ],
   // Built-in subagents inherit the session model; general can also edit.
   // Replaced by the pinned, read-only agents in ./agents.
   "agents": {
