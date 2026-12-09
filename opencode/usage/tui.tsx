@@ -1,105 +1,181 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { createResource, For, Match, Switch } from "solid-js"
-import { UsageRpc, type ClaudeUsage, type ClaudeWindow, type Quota, type Usage } from "./rpc.ts"
+import { createResource, createSignal, For, Match, Show, Switch, type ParentProps } from "solid-js"
+import { UsageRpc, type ClaudeUsage, type Quota, type Usage } from "./rpc.ts"
+
+const DIALOG_INSET = 3
+const CONTENT_WIDTH = 54
+const BAR_WIDTH = 48
 
 const LABELS: Record<string, string> = {
   premium_interactions: "Premium requests",
   chat: "Chat",
   completions: "Completions",
-  five_hour: "Current session (5h)",
-  seven_day: "Weekly (all models)",
+  five_hour: "Session (5h)",
+  seven_day: "Weekly (all)",
   seven_day_opus: "Weekly (Opus)",
   seven_day_sonnet: "Weekly (Sonnet)",
 }
 
-const BAR_WIDTH = 30
+type PluginContext = ReturnType<typeof usePlugin>
+
+function dialogTheme(context: PluginContext) {
+  const theme = context.theme as PluginContext["theme"] & {
+    surface?: (name: string) => PluginContext["theme"]
+  }
+  return typeof theme.surface === "function" ? theme.surface("dialog") : theme
+}
 
 function formatNumber(value: number) {
   return Math.round(value).toLocaleString("en-US")
 }
 
-function formatReset(date?: string) {
+function formatPlan(plan?: string) {
+  return plan ? plan.replace(/_/g, " ") : undefined
+}
+
+function formatPercent(used: number) {
+  const clamped = Math.min(100, Math.max(0, used))
+  if (clamped > 0 && clamped < 1) return "<1%"
+  return `${Math.round(clamped)}%`
+}
+
+function formatMoney(amount: number, currency: string) {
+  const whole = Math.abs(amount - Math.round(amount)) < 0.005
+  return amount.toLocaleString("en-US", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  })
+}
+
+function formatResetDate(date?: string) {
   if (!date) return
   const reset = new Date(date)
   if (Number.isNaN(reset.getTime())) return date
   const days = Math.max(0, Math.ceil((reset.getTime() - Date.now()) / 86_400_000))
-  return `${reset.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })} (in ${days} day${days === 1 ? "" : "s"})`
+  const short = reset.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+  return `resets ${short} (${days === 0 ? "today" : `${days}d`})`
 }
 
-function formatResetTime(date?: string) {
+function formatResetWindow(date?: string) {
   if (!date) return
   const reset = new Date(date)
   if (Number.isNaN(reset.getTime())) return date
   const minutes = Math.max(0, Math.round((reset.getTime() - Date.now()) / 60_000))
-  const relative =
-    minutes >= 1440
-      ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`
-      : `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-  return `${reset.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })} (in ${relative})`
+  if (minutes === 0) return "now"
+  if (minutes < 60) return `in ${minutes}m`
+  if (minutes < 1440) {
+    const hours = Math.floor(minutes / 60)
+    const mins = minutes % 60
+    return mins > 0 ? `in ${hours}h ${mins}m` : `in ${hours}h`
+  }
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  const day = reset.toLocaleDateString(undefined, { weekday: "short" })
+  return `${day} (${hours > 0 ? `${days}d ${hours}h` : `${days}d`})`
 }
 
-function Bar(props: { used: number }) {
+function formatQuotaDetail(quota: Quota) {
+  const used = formatNumber(quota.entitlement - quota.remaining)
+  const total = formatNumber(quota.entitlement)
+  const overage = quota.overageCount > 0 ? ` (+${formatNumber(quota.overageCount)})` : ""
+  return `${used} / ${total}${overage}`
+}
+
+function MetricRow(props: { label: string; used: number; detail?: string }) {
   const context = usePlugin()
-  const theme = context.theme
-  const used = () => Math.min(100, Math.max(0, props.used))
-  const filled = () => Math.round((used() / 100) * BAR_WIDTH)
+  const theme = dialogTheme(context)
+  const clamped = () => Math.min(100, Math.max(0, props.used))
+  const filled = () => Math.round((clamped() / 100) * BAR_WIDTH)
   const color = () =>
-    used() >= 90
+    clamped() >= 90
       ? theme.text.feedback.error.base
-      : used() >= 70
+      : clamped() >= 70
         ? theme.text.feedback.warning.base
         : theme.text.feedback.success.base
-  return (
-    <text>
-      <span style={{ fg: color() }}>{"█".repeat(filled())}</span>
-      <span style={{ fg: theme.text.muted }}>{"░".repeat(BAR_WIDTH - filled())}</span>
-      <span style={{ fg: theme.text.base }}> {used().toFixed(1)}% used</span>
-    </text>
-  )
-}
+  const track = () => (theme.text as { faint?: typeof theme.text.muted }).faint ?? theme.text.muted
 
-function ClaudeWindowRow(props: { window: ClaudeWindow }) {
-  const context = usePlugin()
-  const theme = context.theme
   return (
-    <box flexDirection="column" paddingTop={1}>
-      <text fg={theme.text.base}>
-        <b>{LABELS[props.window.id] ?? props.window.id}</b>
+    <box flexDirection="column">
+      <box flexDirection="row" justifyContent="space-between" gap={2}>
+        <text fg={theme.text.base} flexShrink={0}>
+          {props.label}
+        </text>
+        <Show when={props.detail}>
+          <text fg={theme.text.muted} overflow="hidden" wrapMode="none">
+            {props.detail}
+          </text>
+        </Show>
+      </box>
+      <text>
+        <span style={{ fg: color() }}>{"█".repeat(filled())}</span>
+        <span style={{ fg: track() }}>{"░".repeat(BAR_WIDTH - filled())}</span>
+        <span style={{ fg: theme.text.base }}>{"  " + formatPercent(clamped()).padStart(4)}</span>
       </text>
-      <Bar used={props.window.utilization} />
-      {formatResetTime(props.window.resetsAt) ? (
-        <text fg={theme.text.muted}>Resets {formatResetTime(props.window.resetsAt)}</text>
-      ) : null}
     </box>
   )
 }
 
-function QuotaRow(props: { quota: Quota }) {
+function Section(props: ParentProps<{ title: string; meta?: string }>) {
   const context = usePlugin()
-  const theme = context.theme
-  const used = () => 100 - props.quota.percentRemaining
-  const label = LABELS[props.quota.id] ?? props.quota.id
+  const theme = dialogTheme(context)
+  const sep = () => (theme.text as { faint?: typeof theme.text.muted }).faint ?? theme.text.muted
 
   return (
-    <box flexDirection="column" paddingTop={1}>
-      <text fg={theme.text.base}>
-        <b>{label}</b>
-      </text>
-      <Switch>
-        <Match when={props.quota.unlimited}>
-          <text fg={theme.text.muted}>Unlimited</text>
-        </Match>
-        <Match when={true}>
-          <Bar used={used()} />
-          <text fg={theme.text.muted}>
-            {formatNumber(props.quota.entitlement - props.quota.remaining)} / {formatNumber(props.quota.entitlement)}{" "}
-            used · {formatNumber(props.quota.remaining)} remaining
-            {props.quota.overageCount > 0 ? ` · ${formatNumber(props.quota.overageCount)} overage` : ""}
-            {props.quota.overagePermitted ? "" : " · overage disabled"}
+    <box flexDirection="column" gap={1}>
+      <box flexDirection="row" gap={1}>
+        <text fg={theme.text.muted} flexShrink={0}>
+          <b>{props.title}</b>
+        </text>
+        <Show when={props.meta}>
+          <text fg={theme.text.muted} overflow="hidden" wrapMode="none">
+            <span style={{ fg: sep() }}>· </span>
+            {props.meta}
           </text>
-        </Match>
-      </Switch>
+        </Show>
+      </box>
+      {props.children}
+    </box>
+  )
+}
+
+function FooterAction(props: {
+  title: string
+  key?: string
+  variant: "primary" | "secondary"
+  disabled?: boolean
+  onTrigger?: () => void
+}) {
+  const context = usePlugin()
+  const theme = dialogTheme(context)
+  const [hovered, setHovered] = createSignal(false)
+  const trigger = () => {
+    if (props.disabled) return
+    props.onTrigger?.()
+  }
+
+  return (
+    <box
+      paddingLeft={1}
+      paddingRight={1}
+      flexShrink={0}
+      backgroundColor={hovered() && !props.disabled ? theme.background.action[props.variant].hovered : undefined}
+      onMouseOver={() => setHovered(true)}
+      onMouseOut={() => setHovered(false)}
+      onMouseUp={trigger}
+    >
+      <text>
+        <span style={{ fg: props.disabled ? theme.text.action.primary.disabled : theme.text.base }}>
+          {props.title}
+        </span>
+        <Show when={props.key}>
+          <span style={{ fg: props.disabled ? theme.text.action.primary.disabled : theme.text.muted }}>
+            {" " + props.key}
+          </span>
+        </Show>
+      </text>
     </box>
   )
 }
@@ -121,81 +197,169 @@ async function load<T>(call: () => Promise<unknown>): Promise<T | { error: strin
   }
 }
 
+function isError(value: unknown): value is { error: string } {
+  return Boolean(value && typeof value === "object" && "error" in value)
+}
+
 function UsageDialog() {
   const context = usePlugin()
-  const theme = context.theme
-  const [usage] = createResource(() => load<Usage>(() => context.client.rpc(UsageRpc).copilot({})))
-  const [claude] = createResource(() => load<ClaudeUsage>(() => context.client.rpc(UsageRpc).claude({})))
+  const theme = dialogTheme(context)
+  const [usage, { refetch: refetchUsage }] = createResource(() =>
+    load<Usage>(() => context.client.rpc(UsageRpc).copilot({})),
+  )
+  const [claude, { refetch: refetchClaude }] = createResource(() =>
+    load<ClaudeUsage>(() => context.client.rpc(UsageRpc).claude({})),
+  )
+
+  const loading = () => usage.loading || claude.loading
+  const refresh = () => {
+    if (loading()) return
+    void refetchUsage()
+    void refetchClaude()
+  }
+
+  context.keymap.layer(() => ({
+    mode: "modal",
+    commands: [
+      {
+        bind: "r",
+        title: "Refresh usage",
+        group: "Usage",
+        run: refresh,
+      },
+    ],
+  }))
+
+  const copilotData = () => {
+    const value = usage()
+    return value && !isError(value) ? value : undefined
+  }
+
+  const claudeData = () => {
+    const value = claude()
+    return value && !isError(value) ? value : undefined
+  }
+
+  const copilotMeta = () => {
+    const value = copilotData()
+    if (!value) return
+    return [formatPlan(value.plan), formatResetDate(value.resetDate)].filter(Boolean).join(" · ") || value.source
+  }
+
+  const claudeMeta = () => claudeData()?.source
 
   return (
-    <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingBottom={1}>
-      <text fg={theme.text.base}>
-        <b>GitHub Copilot usage</b>
-      </text>
-      <Switch>
-        <Match when={usage.loading}>
-          <text fg={theme.text.muted}>Loading…</text>
-        </Match>
-        <Match when={usage() && "error" in usage()!}>
-          <text fg={theme.text.feedback.error.base}>{(usage() as { error: string }).error}</text>
-          <text fg={theme.text.muted}>Log in to GitHub Copilot with /connect or run `gh auth login`.</text>
-        </Match>
-        <Match when={usage() as Usage | undefined}>
-          {(value) => (
-            <box flexDirection="column">
-              <text fg={theme.text.muted}>
-                Plan: {value().plan ?? "unknown"}
-                {formatReset(value().resetDate) ? ` · Resets ${formatReset(value().resetDate)}` : ""}
+    <box flexDirection="column" paddingLeft={DIALOG_INSET} paddingRight={DIALOG_INSET} paddingBottom={1} gap={1}>
+      <text fg={theme.text.base}>Usage</text>
+
+      <box flexDirection="column" gap={1}>
+        <Section title="GitHub Copilot" meta={copilotMeta()}>
+          <Switch>
+            <Match when={!usage() && usage.loading}>
+              <text fg={theme.text.muted}>Loading…</text>
+            </Match>
+            <Match when={isError(usage())}>
+              <text fg={theme.text.feedback.error.base} wrapMode="word">
+                {(usage() as { error: string }).error}
               </text>
-              <For each={value().quotas.filter((quota) => !quota.unlimited)}>{(quota) => <QuotaRow quota={quota} />}</For>
-              <text fg={theme.text.muted} paddingTop={1}>
-                Source: {value().source}
+              <text fg={theme.text.muted} wrapMode="word">
+                Log in with /connect or `gh auth login`.
               </text>
-            </box>
-          )}
-        </Match>
-      </Switch>
-      <text fg={theme.text.base} paddingTop={1}>
-        <b>Claude usage</b>
-      </text>
-      <Switch>
-        <Match when={claude.loading}>
-          <text fg={theme.text.muted}>Loading…</text>
-        </Match>
-        <Match when={claude() && "error" in claude()!}>
-          <text fg={theme.text.feedback.error.base}>{(claude() as { error: string }).error}</text>
-          <text fg={theme.text.muted}>Log in to Anthropic with /connect or run `claude` and sign in.</text>
-        </Match>
-        <Match when={claude() as ClaudeUsage | undefined}>
-          {(value) => (
-            <box flexDirection="column">
-              {value().windows.length === 0 ? <text fg={theme.text.muted}>No plan usage limits reported</text> : null}
-              <For each={value().windows}>{(window) => <ClaudeWindowRow window={window} />}</For>
-              {value().extra
-                ? (() => {
-                    const extra = value().extra!
-                    const money = (amount: number) =>
-                      amount.toLocaleString("en-US", { style: "currency", currency: extra.currency })
-                    return (
-                      <box flexDirection="column" paddingTop={1}>
-                        <text fg={theme.text.base}>
-                          <b>Extra usage (monthly)</b>
-                        </text>
-                        <Bar used={extra.utilization} />
-                        <text fg={theme.text.muted}>
-                          {money(extra.used)} / {money(extra.limit)} spent
-                        </text>
-                      </box>
-                    )
-                  })()
-                : null}
-              <text fg={theme.text.muted} paddingTop={1}>
-                Source: {value().source}
+            </Match>
+            <Match when={copilotData()}>
+              {(value) => {
+                const metered = () => value().quotas.filter((quota) => !quota.unlimited)
+                return (
+                  <Show when={metered().length > 0} fallback={<text fg={theme.text.muted}>All quotas unlimited</text>}>
+                    <For each={metered()}>
+                      {(quota) => (
+                        <MetricRow
+                          label={LABELS[quota.id] ?? quota.id}
+                          used={100 - quota.percentRemaining}
+                          detail={formatQuotaDetail(quota)}
+                        />
+                      )}
+                    </For>
+                  </Show>
+                )
+              }}
+            </Match>
+          </Switch>
+        </Section>
+
+        <text fg={theme.border.base}>{"─".repeat(CONTENT_WIDTH)}</text>
+
+        <Section title="Claude" meta={claudeMeta()}>
+          <Switch>
+            <Match when={!claude() && claude.loading}>
+              <text fg={theme.text.muted}>Loading…</text>
+            </Match>
+            <Match when={isError(claude())}>
+              <text fg={theme.text.feedback.error.base} wrapMode="word">
+                {(claude() as { error: string }).error}
               </text>
-            </box>
-          )}
-        </Match>
-      </Switch>
+              <text fg={theme.text.muted} wrapMode="word">
+                Log in with /connect or `claude`.
+              </text>
+            </Match>
+            <Match when={claudeData()}>
+              {(value) => (
+                <Show
+                  when={value().windows.length > 0 || value().extra}
+                  fallback={<text fg={theme.text.muted}>No usage limits reported</text>}
+                >
+                  <For each={value().windows}>
+                    {(window) => (
+                      <MetricRow
+                        label={LABELS[window.id] ?? window.id}
+                        used={window.utilization}
+                        detail={formatResetWindow(window.resetsAt)}
+                      />
+                    )}
+                  </For>
+                  <Show when={value().extra}>
+                    {(extra) => (
+                      <MetricRow
+                        label="Extra (monthly)"
+                        used={extra().utilization}
+                        detail={`${formatMoney(extra().used, extra().currency)} / ${formatMoney(extra().limit, extra().currency)}`}
+                      />
+                    )}
+                  </Show>
+                </Show>
+              )}
+            </Match>
+          </Switch>
+        </Section>
+      </box>
+
+      <box
+        marginLeft={-DIALOG_INSET}
+        marginRight={-DIALOG_INSET}
+        marginBottom={-1}
+        paddingLeft={DIALOG_INSET - 1}
+        paddingRight={DIALOG_INSET - 1}
+        paddingTop={1}
+        paddingBottom={1}
+        backgroundColor={theme.background.raised.high}
+        flexDirection="row"
+        justifyContent="space-between"
+        gap={2}
+        flexShrink={0}
+      >
+        <box flexDirection="row" gap={1}>
+          <FooterAction
+            title={loading() ? "refreshing…" : "refresh"}
+            key={loading() ? undefined : "r"}
+            variant="secondary"
+            disabled={loading()}
+            onTrigger={refresh}
+          />
+        </box>
+        <box flexDirection="row" gap={1} flexShrink={0}>
+          <FooterAction title="close" key="esc" variant="primary" onTrigger={() => context.ui.dialog.clear()} />
+        </box>
+      </box>
     </box>
   )
 }
@@ -216,8 +380,8 @@ export default Plugin.define({
               palette: true,
               slash: { name: "usg" },
               run: () => {
-                context.ui.dialog.set({ size: "medium" })
                 context.ui.dialog.show(() => <UsageDialog />)
+                context.ui.dialog.set({ size: "medium" })
               },
             },
           ],

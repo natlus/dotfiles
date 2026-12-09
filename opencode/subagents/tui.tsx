@@ -46,6 +46,40 @@ function errorMessage(error: unknown) {
   return data?.reason ?? message ?? String(error)
 }
 
+function select<T>(
+  context: Context,
+  options: {
+    title: string
+    current?: T
+    options: readonly {
+      title: string
+      value: T
+      description?: string
+      footer?: string
+      category?: string
+      disabled?: boolean
+    }[]
+  },
+): Promise<T | undefined> {
+  let picked: { value: T } | undefined
+  return context.ui.dialog
+    .select<T>({
+      ...options,
+      actions: [
+        {
+          bind: "return",
+          title: "ok",
+          side: "right",
+          onTrigger: (value) => {
+            picked = { value }
+            context.ui.dialog.clear()
+          },
+        },
+      ],
+    })
+    .then((value) => (picked ? picked.value : value))
+}
+
 async function snapshot(context: Context) {
   const location = context.location ?? context.data.location.default()
   context.data.location.agent.invalidate(location)
@@ -132,7 +166,7 @@ async function run(context: Context) {
         return pending.includes(agent) ? `${text} · reload to apply` : text
       }
 
-      const agentID = await context.ui.dialog.select<string>({
+      const agentID = await select<string>(context, {
         title: TITLE,
         current: focus ?? agents.find((a) => state.files[a.id])?.id,
         options: agents.map((agent) => ({
@@ -151,7 +185,7 @@ async function run(context: Context) {
           provider(a.providerID).localeCompare(provider(b.providerID)) ||
           (b.time?.released ?? 0) - (a.time?.released ?? 0),
       )
-      const picked = await context.ui.dialog.select<string>({
+      const picked = await select<string>(context, {
         title: `Model for ${agentID}`,
         current: current ? key(current) : INHERIT,
         options: [
@@ -177,7 +211,7 @@ async function run(context: Context) {
         let variant: string | undefined
         if (model.variants?.length) {
           const previous = current && key(current) === picked ? current.variant : undefined
-          const chosen = await context.ui.dialog.select<string>({
+          const chosen = await select<string>(context, {
             title: `Variant for ${model.name}`,
             current: previous ?? "",
             options: [
