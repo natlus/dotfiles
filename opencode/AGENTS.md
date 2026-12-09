@@ -18,8 +18,8 @@ sessions.
   `rex-worktree` skill. Don't use built-in worktree tools for this: not
   OpenCode's `worktree_create` and `session_move`, not Claude Code's
   `EnterWorktree`, and not `git worktree add` by hand. The skill also creates
-  the branch and continues a fork of your own conversation in that worktree,
-  keeping its context, unless the user asks for a new agent. Ask the user
+  the branch and starts a fresh agent in that worktree with the task (or
+  forks your current conversation when asked). Ask the user
   where it opens (new tab, new session, or not at all) with your
   own multiple-choice question tool, as the skill describes; don't choose for
   them.

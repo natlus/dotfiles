@@ -2,17 +2,38 @@
 # Moves the calling agent's work into a new git worktree. Used by the
 # rex-worktree skill.
 #
-#   rex-wt MODE NAME [TASK]        fork this conversation (or continue in place)
-#   rex-wt --new MODE NAME TASK    hand TASK to a fresh agent in the worktree
+#   rex-wt [--title TITLE] [--base REF] MODE NAME [TASK]         hand TASK to a fresh agent (default)
+#   rex-wt --fork [--title TITLE] [--base REF] MODE NAME [TASK]  fork this conversation into the worktree
 #
 # MODE is tab, session or none; the agent asks the user beforehand.
+# A new branch starts from REF, or from the remote's default branch (e.g.
+# origin/main) when --base isn't given. An existing branch is checked out as is.
 # Prints worktree_mirror's JSON. If Rex can't
 # be used (no live pane, no Rex, or the action fails before creating
 # anything), it creates the worktree with plain git and prints
 # {"mode":"none","fallback":true,...}: the caller continues there itself.
 
-new=
-[ "$1" = --new ] && { new=1; shift; }
+fork=
+title=
+base=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--fork) fork=1; shift ;;
+	--title)
+		[ $# -ge 2 ] || { echo "rex-wt: --title requires an argument" >&2; exit 2; }
+		title=$2; shift 2
+		;;
+	--title=*) title=${1#--title=}; shift ;;
+	--base)
+		[ $# -ge 2 ] || { echo "rex-wt: --base requires an argument" >&2; exit 2; }
+		base=$2; shift 2
+		;;
+	--base=*) base=${1#--base=}; shift ;;
+	--) shift; break ;;
+	-*) echo "rex-wt: unknown option: $1" >&2; exit 2 ;;
+	*) break ;;
+	esac
+done
 mode=$1 name=$2 task=$3
 case $mode in
 tab | session | none) ;;
@@ -32,7 +53,18 @@ fallback() {
 			existing=true
 			git worktree add "$wt" "$name" >&2 || exit 1
 		else
-			git worktree add -b "$name" "$wt" >&2 || exit 1
+			# Same start point as worktree_mirror.lua's start_point.
+			from=$base
+			if [ -n "$from" ]; then
+				GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "${from#origin/}" 2>/dev/null
+				if ! git rev-parse --verify --quiet "$from^{commit}" >/dev/null &&
+					git rev-parse --verify --quiet "origin/$from^{commit}" >/dev/null; then
+					from=origin/$from
+				fi
+			elif from=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD); then
+				GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "${from#origin/}" 2>/dev/null
+			fi
+			git worktree add --no-track -b "$name" "$wt" ${from:+"$from"} >&2 || exit 1
 		fi
 		# Gitignored env files don't come with the checkout.
 		git -C "$root" ls-files --others --ignored --exclude-standard -- '.env*' | while read -r f; do
@@ -45,16 +77,15 @@ fallback() {
 }
 
 if "$here/in-rex-pane.sh"; then
-	if [ -n "$new" ]; then
-		args=$(jq -nc --arg name "$name" --arg mode "$mode" --arg task "$task" '{name: $name, mode: $mode, task: $task}')
+	if [ -n "$fork" ]; then
+		args=$(jq -nc --arg name "$name" --arg mode "$mode" --arg resume "$id" --arg task "$task" --arg title "$title" --arg base "$base" '{name: $name, mode: $mode, resume: $resume, task: $task, title: $title, base: $base}')
 	else
-		args=$(jq -nc --arg name "$name" --arg mode "$mode" --arg resume "$id" --arg task "$task" '{name: $name, mode: $mode, resume: $resume, task: $task}')
+		args=$(jq -nc --arg name "$name" --arg mode "$mode" --arg task "$task" --arg title "$title" --arg base "$base" '{name: $name, mode: $mode, task: $task, title: $title, base: $base}')
 	fi
-	set -- rex do -s "$REX_SESSION" -b "$REX_BLOCK" worktree_mirror --json --args "$args"
+	set -- rex do -s "$REX_SESSION" -b "$REX_BLOCK" "$here/worktree_mirror.lua" --action worktree_mirror --json --args "$args"
 elif "$here/in-rex-background.sh"; then
-	[ -z "$new" ] || { echo "rex-wt: --new isn't supported from a background session" >&2; exit 1; }
-	args=$(jq -nc --arg name "$name" --arg mode "$mode" --arg cwd "$PWD" --arg attach "$id" '{name: $name, mode: $mode, cwd: $cwd, attach: $attach}')
-	set -- env -u REX_SESSION -u REX_BLOCK rex do worktree_mirror --json --args "$args"
+	args=$(jq -nc --arg name "$name" --arg mode "$mode" --arg cwd "$PWD" --arg attach "$id" --arg title "$title" --arg base "$base" '{name: $name, mode: $mode, cwd: $cwd, attach: $attach, title: $title, base: $base}')
+	set -- env -u REX_SESSION -u REX_BLOCK rex do "$here/worktree_mirror.lua" --action worktree_mirror --json --args "$args"
 else
 	fallback "no live Rex pane"
 fi
