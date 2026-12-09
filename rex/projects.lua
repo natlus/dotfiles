@@ -41,21 +41,6 @@ function M.pane(path, command, label)
 	return rex.layout.block({ flavor = M.SHELL_FLAVOR, label = label, options = options })
 end
 
--- The "dotfiles" session layout: shell/shell/lazygit split, opencode, nvim.
-function M.template(path)
-	return {
-		{
-			layout = rex.layout.horizontal(
-				0.4,
-				rex.layout.vertical(0.5, M.pane(path), M.pane(path)),
-				M.pane(path, "lazygit")
-			),
-		},
-		{ layout = M.pane(path, "opencode") },
-		{ layout = M.pane(path, "nvim") },
-	}
-end
-
 function M.check_dir(path)
 	if path:sub(1, 1) ~= "/" then
 		error("Path must be absolute or start with ~: " .. path, 0)
@@ -66,12 +51,12 @@ function M.check_dir(path)
 	end
 end
 
--- Opens path in a new session with the template layout and switches to it.
+-- Opens path in a new session with a single shell tab and switches to it.
 function M.open_session(path, label)
 	M.check_dir(path)
 	local created = M.must(rex.call("session.create", {
 		label = label or M.basename(path),
-		initial_windows = M.template(path),
+		initial_windows = { { layout = M.pane(path) } },
 	}))
 	local switched = pcall(rex.client.queue, "session.select", { session_id = created.session_id })
 	return { where = "session", session_id = created.session_id, path = path, switched = switched }
@@ -112,7 +97,7 @@ end
 local PLACES = {
 	{ id = "float", title = "Floating pane", subtitle = "Over this tab", icon = "terminal" },
 	{ id = "tab", title = "New tab", subtitle = "In this session", icon = "plus" },
-	{ id = "session", title = "New session", subtitle = "Shells, lazygit, opencode and nvim", icon = "code" },
+	{ id = "session", title = "New session", subtitle = "1 tab in a new session", icon = "code" },
 }
 
 -- Asks where to open label: a floating pane, a tab or a session. Without a

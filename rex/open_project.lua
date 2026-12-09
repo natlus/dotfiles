@@ -1,7 +1,6 @@
 -- open_project: pick a project in ~/code, then one of its git worktrees, then
 -- where to open it: a floating pane over this tab, a new tab in this session,
--- or a new session shaped like the "dotfiles" session (three tabs:
--- shell/shell/lazygit split, opencode, nvim) with every pane started there.
+-- or a new session with 1 tab started there.
 --
 --   rex do open_project
 --   rex do open_project path=~/code/project where=session
@@ -9,7 +8,7 @@
 -- Projects are the git repos under ~/code (up to three levels deep), plus any
 -- top-level directory without a repo inside it. The worktree question is
 -- skipped when a repo has only one. Typing a path that isn't in the list
--- opens that directory instead. The floating pane and the tab start a shell.
+-- opens that directory instead. Each target starts a shell.
 
 local P = require("projects")
 
@@ -116,9 +115,9 @@ end
 rex.action({
 	name = "open_project",
 	title = "Open project…",
-	description = "Pick a project in ~/code and one of its git worktrees, and open it in a floating pane, a new tab, or a new session with the dotfiles layout (shells, lazygit, opencode, nvim).",
+	description = "Pick a project in ~/code and one of its git worktrees, and open it in a floating pane, a new tab, or a new session.",
 	category = "Global",
-	keywords = "open project worktree branch new session tab float floating pane template layout directory path code",
+	keywords = "open project worktree branch new session tab float floating pane layout directory path code",
 	args = { path = "string?", where = "string?" },
 	run = function(ctx, args)
 		local path = args.path ~= "" and args.path or nil

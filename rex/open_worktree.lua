@@ -1,12 +1,12 @@
 -- open_worktree: pick one of the current repo's git worktrees, then where to
 -- open it: a floating pane over this tab, a new tab in this session, or a new
--- session with the "dotfiles" layout (shells, lazygit, opencode, nvim).
+-- session with 1 tab.
 --
 --   rex do open_worktree
 --   rex do open_worktree path=~/code/project/.claude/worktrees/x where=tab
 --
--- The repo is the one the focused pane's working directory is in. The
--- floating pane and the tab start a shell in the worktree.
+-- The repo is the one the focused pane's working directory is in. Each target
+-- starts a shell in the worktree.
 
 local P = require("projects")
 
@@ -54,7 +54,7 @@ end
 rex.action({
 	name = "open_worktree",
 	title = "Open worktree…",
-	description = "Pick one of the current repo's git worktrees and open it in a floating pane, a new tab, or a new session with the dotfiles layout.",
+	description = "Pick one of the current repo's git worktrees and open it in a floating pane, a new tab, or a new session.",
 	category = "Sessions",
 	keywords = "open git worktree branch float floating pane tab session",
 	args = { path = "string?", where = "string?" },

@@ -1,6 +1,6 @@
--- worktree_mirror: create a git worktree on a new branch from the current
--- pane's HEAD (or on the branch itself if it already exists locally), then
--- ask where to open it:
+-- worktree_mirror: create a git worktree on a new branch from the remote's
+-- default branch (or from base, or on the branch itself if it already exists
+-- locally), then ask where to open it:
 --
 -- - tab: a new tab in this session running the calling agent in the worktree.
 -- - session: a new session named after the branch, with 1 tab running the
@@ -10,6 +10,7 @@
 --   rex do worktree_mirror name=my-feature
 --   rex do worktree_mirror --args '{"name":"my-feature","task":"Fix …"}'
 --   rex do worktree_mirror --args '{"name":"my-feature","mode":"tab"}'
+--   rex do worktree_mirror --args '{"name":"my-feature","base":"other-branch"}'
 --
 -- Without a name, the palette asks for one. Without a mode, the palette asks
 -- where to open the worktree; cancelling either question creates nothing.
@@ -255,6 +256,71 @@ local function ask_mode(src, name)
 	})
 end
 
+-- Looks up the human-readable title of a Claude Code session from its JSONL
+-- transcript (preferring a user-set custom-title over the generated ai-title).
+local function claude_session_title(session_id)
+	local out, code = run(
+		'for f in "$HOME/.claude/projects/"*/'
+			.. quote(session_id .. ".jsonl")
+			.. '; do [ -f "$f" ] || continue; '
+			.. "jq -rs '([.[] | select(.type == \"custom-title\") | .customTitle] | last) // ([.[] | select(.type == \"ai-title\") | .aiTitle] | last) // empty' \"$f\"; break; done"
+	)
+	if code ~= 0 or out == "" then
+		return nil
+	end
+	return out:gsub("%s+", " "):match("^%s*(.-)%s*$")
+end
+
+-- Returns the title of the calling Claude Code or OpenCode session, if one is
+-- available, so the new Rex tab/session can reuse it instead of the branch name.
+local function session_title(src)
+	if src.attach then
+		return claude_session_title(src.attach)
+	end
+	if not src.resume then
+		return nil
+	end
+	local agent, command = agent_of(src.process)
+	if agent == "opencode" then
+		local out, code = run(
+			command .. " api session.get --param sessionID=" .. quote(src.resume) .. " | jq -r '.data.title // empty'"
+		)
+		if code ~= 0 or out == "" or out:match("^New session %- ") then
+			return nil
+		end
+		return out:gsub("%s+", " "):match("^%s*(.-)%s*$")
+	elseif agent == "claude" then
+		return claude_session_title(src.resume)
+	end
+	return nil
+end
+
+-- Where a new branch starts: base if given (fetched first; a branch that only
+-- exists on origin resolves to origin/<base>), otherwise the remote's default
+-- branch, so commits from whatever the source checkout is on don't leak in.
+-- Fetch failures (offline, no remote) are ignored. nil means the current HEAD.
+local function start_point(root, base)
+	local function fetch(branch)
+		run("GIT_TERMINAL_PROMPT=0 git -C " .. quote(root) .. " fetch --quiet origin " .. quote(branch))
+	end
+	local function resolves(ref)
+		return git(root, "rev-parse --verify --quiet " .. quote(ref .. "^{commit}")) ~= nil
+	end
+	if base then
+		fetch((base:gsub("^origin/", "")))
+		if not resolves(base) and resolves("origin/" .. base) then
+			return "origin/" .. base
+		end
+		return base
+	end
+	local default = git(root, "symbolic-ref --quiet --short refs/remotes/origin/HEAD")
+	if not default then
+		return nil
+	end
+	fetch((default:gsub("^origin/", "")))
+	return default
+end
+
 -- Creates the worktree and branch, copies env files, and writes a long task
 -- to the task file. Returns what both ways of opening the worktree need.
 local function create_worktree(src, args)
@@ -271,7 +337,11 @@ local function create_worktree(src, args)
 	if branch_exists then
 		must(git(source_root, "worktree add " .. quote(worktree) .. " " .. quote(name)))
 	else
-		must(git(source_root, "worktree add -b " .. quote(name) .. " " .. quote(worktree)))
+		local from = start_point(source_root, args.base)
+		must(git(
+			source_root,
+			"worktree add --no-track -b " .. quote(name) .. " " .. quote(worktree) .. (from and " " .. quote(from) or "")
+		))
 	end
 
 	-- Gitignored env files at the repo root (e.g. .env.local) don't come with
@@ -287,6 +357,14 @@ local function create_worktree(src, args)
 			return worktree .. cwd:sub(#source_root + 1), true
 		end
 		return cwd or worktree, false
+	end
+
+	local label = args.title and args.title:gsub("%s+", " "):match("^%s*(.-)%s*$") or nil
+	if not label or label == "" then
+		label = session_title(src)
+	end
+	if not label or label == "" then
+		label = name
 	end
 
 	local task = args.task ~= "" and args.task or nil
@@ -307,11 +385,12 @@ local function create_worktree(src, args)
 		if r == nil or r.code ~= 0 then
 			error("Could not write the task file: " .. (r and ((r.stdout or "") .. (r.stderr or "")) or tostring(err)), 0)
 		end
-		task = "Read the task brief in " .. path .. " and carry it out."
+		task = "Task: " .. label .. ". Read the full brief in " .. path .. " and carry it out."
 	end
 
 	return {
 		name = name,
+		label = label,
 		source_block = src.block_id,
 		source_process = src.process,
 		resume = src.resume,
@@ -357,6 +436,8 @@ local function resume_launch(wt, cwd)
 				.. " -d '{}' | jq -r '.data.id // empty') && [ -n \"$rex_fork\" ]"
 		)
 		table.insert(pre, command .. ' api session.move --param sessionID="$rex_fork" -d ' .. quote(body) .. " >/dev/null")
+		local title_body = '{"title":"' .. wt.label:gsub('[\\"]', "\\%0") .. '"}'
+		table.insert(pre, command .. ' api session.update --param sessionID="$rex_fork" -d ' .. quote(title_body) .. " >/dev/null")
 		id = '"$rex_fork"'
 	elseif agent == "claude" then
 		id = id .. " --fork-session"
@@ -378,6 +459,19 @@ local function pane_steps(wt, cwd, in_repo, agent, command)
 		launch, agent = "claude attach " .. quote(attach_id(wt.attach)), "claude"
 	elseif wt.resume then
 		steps, launch = resume_launch(wt, cwd)
+	elseif agent == "opencode" then
+		local body = '{"title":"' .. wt.label:gsub('[\\"]', "\\%0") .. '"}'
+		table.insert(
+			steps,
+			"rex_ses=$("
+				.. command
+				.. " api session.create --param directory="
+				.. quote(cwd)
+				.. " -d "
+				.. quote(body)
+				.. " | jq -r '.data.id // empty') && [ -n \"$rex_ses\" ]"
+		)
+		launch = command .. ' --session "$rex_ses"' .. (wt.task and (" " .. AGENT_TASK_FLAGS[agent] .. quote(wt.task)) or "")
 	elseif agent then
 		launch = command .. (wt.task and (" " .. AGENT_TASK_FLAGS[agent] .. quote(wt.task)) or "")
 	end
@@ -402,7 +496,7 @@ local function agent_pane_layout(src, wt)
 	if #steps > 0 then
 		options.initial_input = input_line(steps)
 	end
-	local layout = { block = { flavor = SHELL_FLAVOR, label = wt.name, options = options } }
+	local layout = { block = { flavor = SHELL_FLAVOR, label = wt.label, options = options } }
 	return layout, agent
 end
 
@@ -411,7 +505,7 @@ local function open_tab(src, wt)
 	local layout, agent = agent_pane_layout(src, wt)
 	local created = must(rex.call("session.new_window", {
 		session_id = src.session_id,
-		window_label = wt.name,
+		window_label = wt.label,
 		layout = layout,
 	}))
 	return {
@@ -421,6 +515,7 @@ local function open_tab(src, wt)
 		block_id = (created.block_ids or {})[1],
 		worktree = wt.worktree,
 		branch = wt.name,
+		label = wt.label,
 		existing_branch = wt.branch_exists,
 		task_agent = (wt.task and agent) or nil,
 		resumed_agent = (wt.resume and agent) or nil,
@@ -428,13 +523,13 @@ local function open_tab(src, wt)
 	}
 end
 
--- session: create a new session named after the branch with 1 tab running the
--- agent in the worktree, and switch to it.
+-- session: create a new session named after the session title (or branch) with
+-- 1 tab running the agent in the worktree, and switch to it.
 local function open_session(src, wt)
 	local layout, agent = agent_pane_layout(src, wt)
-	local windows = { { window_label = wt.name, layout = layout } }
+	local windows = { { window_label = wt.label, layout = layout } }
 	local created = must(rex.call("session.create", {
-		label = "\238\156\165 " .. wt.name,
+		label = "\238\156\165 " .. wt.label,
 		initial_windows = windows,
 	}))
 	local session_id = created.session_id
@@ -447,6 +542,7 @@ local function open_session(src, wt)
 		block_id = created.initial_windows and created.initial_windows[1] and (created.initial_windows[1].block_ids or {})[1] or nil,
 		worktree = wt.worktree,
 		branch = wt.name,
+		label = wt.label,
 		existing_branch = wt.branch_exists,
 		switched = switched,
 		task_agent = (wt.task and agent) or nil,
@@ -463,7 +559,9 @@ rex.action({
 	keywords = "git worktree branch session tab",
 	args = {
 		name = "string?",
+		title = "string?",
 		task = "string?",
+		base = "string?",
 		mode = "string?",
 		resume = "string?",
 		attach = "string?",
@@ -524,7 +622,12 @@ rex.action({
 		end
 
 		-- A background agent continues on its own, so a task isn't passed on.
-		local wt = create_worktree(src, { name = name, task = (not attach) and args.task or nil })
+		local wt = create_worktree(src, {
+			name = name,
+			title = args.title ~= "" and args.title or nil,
+			task = (not attach) and args.task or nil,
+			base = args.base ~= "" and args.base or nil,
+		})
 		if mode == "none" then
 			return {
 				mode = "none",
