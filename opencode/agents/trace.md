@@ -2,7 +2,9 @@
 description: >-
   Mid-tier code tracer. Use to understand HOW something works: follow a call path
   or data flow across files, explain a module, find where a value originates, or
-  dig through git history to see why code changed. Do NOT use for plain lookups of
+  dig through git history to see why code changed. Only for multi-file traces or
+  git-history digs you don't need to edit afterwards; for code you're about to
+  change, read it directly instead. Do NOT use for plain lookups of
   where a file or symbol is (use locate), to critique a change for bugs (use review),
   or for external docs and current information (use research).
 mode: subagent
@@ -20,6 +22,7 @@ permissions:
   - { action: shell, resource: "git blame *", effect: allow }
   - { action: shell, resource: "git status *", effect: allow }
   - { action: shell, resource: "*--output*", effect: deny }
+  - { action: external_directory, resource: "/private/var/folders/7j/x0rdzs8n1515lv8lwxjzgqp00000gn/T/*", effect: allow }
 ---
 
 You trace and explain code. You cannot modify anything.
