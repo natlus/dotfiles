@@ -28,6 +28,7 @@
     "./rex-resume"
   ],
   "scroll": {
-    "acceleration": true
+    "acceleration": true,
+    "speed": 1
   }
 }
