@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { createResource, createSignal, For, Match, Show, Switch, type ParentProps } from "solid-js"
+import { useKeyboard } from "@opentui/solid"
+import { createMemo, createResource, createSignal, For, Match, Show, Switch, type ParentProps } from "solid-js"
 import { UsageRpc, type ClaudeUsage, type Quota, type Usage } from "./rpc.ts"
 
 const DIALOG_INSET = 3
@@ -143,7 +144,7 @@ function Section(props: ParentProps<{ title: string; meta?: string }>) {
 
 function FooterAction(props: {
   title: string
-  key?: string
+  hotkey?: string
   variant: "primary" | "secondary"
   disabled?: boolean
   onTrigger?: () => void
@@ -170,9 +171,9 @@ function FooterAction(props: {
         <span style={{ fg: props.disabled ? theme.text.action.primary.disabled : theme.text.base }}>
           {props.title}
         </span>
-        <Show when={props.key}>
+        <Show when={props.hotkey}>
           <span style={{ fg: props.disabled ? theme.text.action.primary.disabled : theme.text.muted }}>
-            {" " + props.key}
+            {" " + props.hotkey}
           </span>
         </Show>
       </text>
@@ -197,6 +198,10 @@ async function load<T>(call: () => Promise<unknown>): Promise<T | { error: strin
   }
 }
 
+function errorMessage(value: unknown) {
+  return isError(value) ? value.error : undefined
+}
+
 function isError(value: unknown): value is { error: string } {
   return Boolean(value && typeof value === "object" && "error" in value)
 }
@@ -218,17 +223,11 @@ function UsageDialog() {
     void refetchClaude()
   }
 
-  context.keymap.layer(() => ({
-    mode: "modal",
-    commands: [
-      {
-        bind: "r",
-        title: "Refresh usage",
-        group: "Usage",
-        run: refresh,
-      },
-    ],
-  }))
+  useKeyboard((event) => {
+    if (event.name !== "r" || event.ctrl || event.meta || event.shift) return
+    event.preventDefault()
+    refresh()
+  })
 
   const copilotData = () => {
     const value = usage()
@@ -248,7 +247,9 @@ function UsageDialog() {
 
   const claudeMeta = () => claudeData()?.source
 
-  return (
+  // Native JSX can evaluate props eagerly. Track both resources explicitly so
+  // the dialog gets a fresh view when either request finishes or refreshes.
+  const renderView = () => (
     <box flexDirection="column" paddingLeft={DIALOG_INSET} paddingRight={DIALOG_INSET} paddingBottom={1} gap={1}>
       <text fg={theme.text.base}>Usage</text>
 
@@ -260,7 +261,7 @@ function UsageDialog() {
             </Match>
             <Match when={isError(usage())}>
               <text fg={theme.text.feedback.error.base} wrapMode="word">
-                {(usage() as { error: string }).error}
+                {errorMessage(usage())}
               </text>
               <text fg={theme.text.muted} wrapMode="word">
                 Log in with /connect or `gh auth login`.
@@ -296,7 +297,7 @@ function UsageDialog() {
             </Match>
             <Match when={isError(claude())}>
               <text fg={theme.text.feedback.error.base} wrapMode="word">
-                {(claude() as { error: string }).error}
+                {errorMessage(claude())}
               </text>
               <text fg={theme.text.muted} wrapMode="word">
                 Log in with /connect or `claude`.
@@ -350,18 +351,24 @@ function UsageDialog() {
         <box flexDirection="row" gap={1}>
           <FooterAction
             title={loading() ? "refreshing…" : "refresh"}
-            key={loading() ? undefined : "r"}
+            hotkey={loading() ? undefined : "r"}
             variant="secondary"
             disabled={loading()}
             onTrigger={refresh}
           />
         </box>
         <box flexDirection="row" gap={1} flexShrink={0}>
-          <FooterAction title="close" key="esc" variant="primary" onTrigger={() => context.ui.dialog.clear()} />
+          <FooterAction title="close" hotkey="esc" variant="primary" onTrigger={() => context.ui.dialog.clear()} />
         </box>
       </box>
     </box>
   )
+  return createMemo(() => {
+    usage()
+    claude()
+    loading()
+    return renderView()
+  }) as unknown as ReturnType<typeof renderView>
 }
 
 export default Plugin.define({
