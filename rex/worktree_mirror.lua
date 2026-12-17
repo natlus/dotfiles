@@ -416,6 +416,17 @@ local function window_of(view, block_id)
 	return nil
 end
 
+-- Native OpenCode leaves --prompt in the editor. Submit after setup, then attach.
+local function opencode_launch(command, id, task)
+	local attach = command .. " --session " .. id
+	if not task then
+		return attach
+	end
+	return command .. " api session.prompt --param sessionID=" .. id
+		.. ' -d "$(jq -cn --arg text ' .. quote(task)
+		.. [[ '{text:$text,resume:true}')" >/dev/null && ]] .. attach
+end
+
 -- Forks the conversation of the agent that asked for the worktree and resumes
 -- the fork in the worktree, so the context carries over while the original
 -- agent keeps running where it was. Returns the steps to run before the setup
@@ -448,6 +459,9 @@ local function resume_launch(wt, cwd)
 		.. wt.name
 		.. ") in a new Rex pane. The original conversation keeps running separately in its old pane; leave it be. worktree_mirror already succeeded: don't run it again. Work here from now on. "
 		.. (wt.task and ("Next: " .. wt.task) or "Continue where you left off.")
+	if agent == "opencode" then
+		return pre, opencode_launch(command, id, note)
+	end
 	return pre, command .. " " .. AGENT_RESUME_FLAGS[agent] .. id .. " " .. AGENT_TASK_FLAGS[agent] .. quote(note)
 end
 
@@ -460,18 +474,16 @@ local function pane_steps(wt, cwd, in_repo, agent, command)
 	elseif wt.resume then
 		steps, launch = resume_launch(wt, cwd)
 	elseif agent == "opencode" then
-		local body = '{"title":"' .. wt.label:gsub('[\\"]', "\\%0") .. '"}'
+		local body = '$(jq -cn --arg title ' .. quote(wt.label) .. ' --arg dir ' .. quote(cwd)
+			.. [[ '{title:$title,location:{directory:$dir}}')]]
 		table.insert(
 			steps,
 			"rex_ses=$("
 				.. command
-				.. " api session.create --param directory="
-				.. quote(cwd)
-				.. " -d "
-				.. quote(body)
+				.. ' api session.create -d "' .. body .. '"'
 				.. " | jq -r '.data.id // empty') && [ -n \"$rex_ses\" ]"
 		)
-		launch = command .. ' --session "$rex_ses"' .. (wt.task and (" " .. AGENT_TASK_FLAGS[agent] .. quote(wt.task)) or "")
+		launch = opencode_launch(command, '"$rex_ses"', wt.task)
 	elseif agent then
 		launch = command .. (wt.task and (" " .. AGENT_TASK_FLAGS[agent] .. quote(wt.task)) or "")
 	end

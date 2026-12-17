@@ -16,8 +16,9 @@ sessions.
 - Any request to create a worktree, or to do work in a new or separate
   worktree (e.g. "create a new worktree to fix X"), must go through the
   `rex-worktree` skill. Don't use built-in worktree tools for this: not
-  OpenCode's `worktree_create` and `session_move`, not Claude Code's
-  `EnterWorktree`, and not `git worktree add` by hand. The skill also creates
+  OpenCode's `worktree_create`, not `session.move` (except when the skill
+  directs), not Claude Code's `EnterWorktree` (except when the skill directs),
+  and not `git worktree add` by hand. The skill also creates
   the branch and starts a fresh agent in that worktree with the task (or
   forks your current conversation when asked). Ask the user
   where it opens (new tab, new session, or not at all) with your

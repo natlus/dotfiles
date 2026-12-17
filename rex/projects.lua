@@ -1,4 +1,5 @@
--- Helpers shared by the open_project and open_worktree actions.
+-- Helpers shared by the open_project, open_worktree and open_opencode_session
+-- actions.
 
 local M = {}
 
@@ -51,45 +52,46 @@ function M.check_dir(path)
 	end
 end
 
--- Opens path in a new session with a single shell tab and switches to it.
-function M.open_session(path, label)
+-- Opens path in a new session with a single shell tab and switches to it. The
+-- shell runs command when one is given, as do the other open_* functions.
+function M.open_session(path, label, command)
 	M.check_dir(path)
 	local created = M.must(rex.call("session.create", {
 		label = label or M.basename(path),
-		initial_windows = { { layout = M.pane(path) } },
+		initial_windows = { { layout = M.pane(path, command) } },
 	}))
 	local switched = pcall(rex.client.queue, "session.select", { session_id = created.session_id })
 	return { where = "session", session_id = created.session_id, path = path, switched = switched }
 end
 
 -- Opens path in a focused floating pane over the current tab, running a shell.
-function M.open_float(path, label)
+function M.open_float(path, label, command)
 	M.check_dir(path)
 	local created = M.must(rex.session.new_layer({
 		bounds = { 0.05, 0.05, 0.9, 0.9 },
 		focus = true,
-		layout = M.pane(path, nil, label),
+		layout = M.pane(path, command, label),
 	}))
 	return { where = "float", layer_id = created.layer_id, block_id = (created.block_ids or {})[1], path = path }
 end
 
 -- Opens path in a new tab in the current session, running a shell.
-function M.open_tab(path, label)
+function M.open_tab(path, label, command)
 	M.check_dir(path)
 	local created = M.must(rex.session.new_window({
 		window_label = label,
-		layout = M.pane(path),
+		layout = M.pane(path, command),
 	}))
 	return { where = "tab", window_id = created.window_id, block_id = (created.block_ids or {})[1], path = path }
 end
 
-function M.open_in(where, path, label)
+function M.open_in(where, path, label, command)
 	if where == "float" then
-		return M.open_float(path, label)
+		return M.open_float(path, label, command)
 	elseif where == "tab" then
-		return M.open_tab(path, label)
+		return M.open_tab(path, label, command)
 	elseif where == "session" then
-		return M.open_session(path, label)
+		return M.open_session(path, label, command)
 	end
 	error("where must be float, tab or session, not " .. tostring(where), 0)
 end
@@ -139,6 +141,48 @@ function M.read_worktree_line(list, line)
 		current.skip = true
 	end
 	return true
+end
+
+local function cwd_of(block_id)
+	local proc = rex.block.call(M.TERMINAL, "process", { block_id = block_id })
+	local fg = proc and proc.foreground or {}
+	if fg.cwd then
+		return fg.cwd
+	end
+	-- Some programs (e.g. top) hide their cwd; fall back to the shell's.
+	for _, ancestor in ipairs(proc and proc.ancestors or {}) do
+		if ancestor.cwd then
+			return ancestor.cwd
+		end
+	end
+	return nil
+end
+
+-- Prints the pane's worktree root, then `git worktree list --porcelain`.
+local LIST_SCRIPT = [[
+PATH="/opt/homebrew/bin:$PATH"
+git -C "$1" rev-parse --show-toplevel && git -C "$1" worktree list --porcelain
+]]
+
+-- Returns the usable worktrees (main one first) of the repo the focused pane
+-- is in, and the path of the worktree the pane is in. what names the action
+-- in errors.
+function M.repo_worktrees(ctx, what)
+	local block_id = M.must(ctx.block_id, what .. " needs a focused pane in a git repo")
+	local cwd = M.must(cwd_of(block_id), "Could not read the pane's working directory")
+	local r, err = rex.exec({ "sh", "-c", LIST_SCRIPT, "sh", cwd })
+	if r == nil then
+		error("Could not list worktrees: " .. tostring(err), 0)
+	end
+	if r.code ~= 0 then
+		error("Not in a git repo: " .. M.tilde(cwd), 0)
+	end
+	local current = r.stdout:match("^[^\n]+")
+	local worktrees = {}
+	for line in r.stdout:gmatch("[^\n]+") do
+		M.read_worktree_line(worktrees, line)
+	end
+	return M.usable_worktrees(worktrees), current
 end
 
 -- Drops bare and prunable worktrees, keeping the main one first.
